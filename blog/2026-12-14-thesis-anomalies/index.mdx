@@ -1,0 +1,110 @@
+---
+title: "Messanomalien im Entity Component System"
+description: "Während meiner Masterarbeit hat die Untersuchung der Zählwerte einen Fehler aufgedeckt, der bei den Tests zunächst unentdeckt geblieben war."
+date: "2026-12-14"
+slug: "/measurement-anomalies-in-ecs"
+tags: [ecs, database-theory, normal-forms, concurrency, parallelism, game-development, software-engineering, computer-science]
+keywords: [entity-component-system, ecs, data oriented design, database theory, normal forms, concurrency, game development, parallelization, relational model]
+authors: [thorstensuckow]
+---
+
+import {BackButton} from "../../src/components/BackButton.js";
+import {Figure, BibRef, GlosRef, Wiki, Cite} from "../../src/components/References";
+import {Embed} from "../../src/components/Embed";
+import CodeBlock from '@theme/CodeBlock';
+import frames from "./img/frames.png";
+import measurement from "./img/measurement.png";
+
+export const figures = {
+    measurement: 2,
+    frames: 1
+}
+
+In meiner [Masterarbeit](https://doi.org/10.5281/zenodo.24222879) untersuche ich, wie eine statische Partitionierung in ECS-Systemen genutzt werden kann, um eine konfliktarme nebenläufige Ausführung zu unterstützen.
+
+Im Evaluierungsteil der Arbeit werden pro Messlauf $r_{i,V_j^n}$ neben statistischen Kennwerten wie den Ausführungszeiten auch Zählgrößen erfasst. Diese nutze ich, um messlauf- und variantenübergreifend Aussagen über eine übereinstimmende Programmausführung zu treffen.
+
+Zur Auswertung der Zählwerte, die für jeden der $10\,000$ Frames einzelner Messläufe erfasst werden, habe ich verschiedene Plots erstellt, die den Verlauf dieser Größen darstellen. Hierdurch sollen Veränderungen der Zählwerte im zeitlichen Verlauf untersucht und auch Aussagen über das Skalierungsverhalten getroffen werden.
+
+<!--truncate-->
+
+Bei der Überprüfung der Messungen, die ich auch mit der Compiler-Einstellung `HEADLESS=false` durchführen kann, um die einzelnen Implementierungsvarianten zu visualisieren, sind mir in der Darstellung einige Auffälligkeiten aufgefallen, die man wohl am ehesten als „Glitches“ bezeichnen würde. Diese treten an einigen Stellen der Messungen nicht periodisch, aber nachvollziehbar auf (siehe <Figure idx={figures.frames} />[^Youtube]).
+
+[^Youtube]: Visualisierung auf YouTube: [https://www.youtube.com/watch?v=mlFo5QaFHGk](https://www.youtube.com/watch?v=mlFo5QaFHGk)
+
+<Embed
+    modeAware={false}
+    figref={figures.frames}
+    title={
+        "Darstellung der Anomalie in der Visualisierung der Implementierungsvariante V5. Bei Frame N=1323 nimmt die Anzahl der dargestellten Partikelentitäten sprunghaft ab und kehrt einen Frame später wieder auf einen stabilen Wert zurück."
+    }>
+    <img src={frames} />
+</Embed>
+
+Eine Auswertung der Plots der Partikelzählwerte in Abbildung <Figure idx={figures.measurement} /> zeigte dann, dass sich diese „Glitches“ auch tatsächlich in den Daten niederschlagen und nicht auf Probleme beim Rendering zurückzuführen sind.
+
+<Embed
+    modeAware={true}
+    figref={figures.measurement}
+    title={
+        "Plots der Zählwerte der Partikelpopulation bei der Ausführung der Implementierungsvariante V5. Die Anomalien sind durch vereinzelte Einbrüche erkennbar. Der markierte Einbruch entspricht dem in der anderen Abbildung dargestellten Ereignis."
+    }>
+    <img src={measurement} />
+</Embed>
+
+Dass die Population nur stellenweise einbricht und dann im nächsten Frame wieder sprunghaft zunimmt, deutete auf ein Problem bei der Query-Implementierung hin, oder zumindest bei der Iteration der Ergebnismengen: ECS-typisch werden die Sparse Sets der Partikeldomäne nach den angeforderten Komponenten abgefragt, um die notwendigen Daten für Bewegung, Kollision und Lebenszeit zu ermitteln.
+
+Auffallend war hierbei, dass die GameObjects (die blau dargestellten Elemente im Rendering) keine Änderung ihrer Population aufweisen. Die Entitätsmenge wird zu Beginn des Programms festgelegt und bleibt über die Laufzeit stabil, während die Partikel nach 60 Frames, entsprechend einer Sekunde bei dem zugrunde liegenden Simulationszeitschritt $\Delta t = \frac{1}{60}$, entfernt werden. Neue Partikel entstehen durch Kollisionen der GameObjects.
+
+Die Partikel weisen also eine „instabile“ Iterationsmenge auf, deren Reihenfolge sich durch häufige Swap-and-Pop-Operationen im Dense-Array des Sparse Sets ändert.
+
+Um Sparse-Set-Operationen möglichst frühzeitig abzubrechen, speichert jedes Sparse Set $K_i$ die aktuelle maximale Entitäts-ID $max_e(K_i)$. Das Sparse Set mit den wenigsten Einträgen wird zum Lead-Set <BibRef name="Suc26" />. Bei der Prüfung der Entitäts-IDs kann diese Information genutzt werden, um Kandidaten frühzeitig auszuschließen, wenn deren ID größer als das Maximum eines benötigten Sparse Sets $K_j$ ist.
+
+In dem Versionsstand mit der Anomalie wurde die maximale Entitäts-ID allerdings unter bestimmten Bedingungen falsch aktualisiert:
+
+```cpp
+void updateMaxEntityId(const EntityId idx) {
+    // 1
+    if (invalidatedMaxEntityId_ != Tombstone
+        && invalidatedMaxEntityId_ <= idx) {
+        invalidatedMaxEntityId_ = Tombstone;
+        maxEntityId_ = idx;
+        return;
+    }
+
+    // 2
+    maxEntityId_ = maxEntityId_ == Tombstone
+        ? idx : std::max(maxEntityId_, idx);
+}
+```
+
+Der Fehler tritt auf, wenn nach dem Löschen eines Entitätsterms $e_1$, der die bisherige maximale Entitäts-ID besitzt, ein neuer Entitätsterm $e_2$ hinzugefügt wird, für den $e_1 > e_2$ gilt.
+
+Nach dem Löschen wird die bisherige maximale Entitäts-ID in `invalidatedMaxEntityId_` festgehalten. Solange dieser Wert nicht `Tombstone` entspricht, gilt das aktuelle Maximum als invalidiert.
+
+Da bei der anschließenden Einfügung von $e_2$ die Bedingung
+
+```
+invalidatedMaxEntityId_ <= idx
+```
+
+nicht erfüllt ist, wird der zweite Zweig ausgeführt. Damit kann `maxEntityId_` aktualisiert werden, obwohl das tatsächliche Maximum weiterhin unbekannt ist. Insbesondere kann dadurch ein Wert entstehen, der unterhalb der tatsächlich vorhandenen maximalen Entitäts-ID liegt.
+
+Die Lösung bestand darin, den Wert `maxEntityId_` so lange invalidiert zu lassen, bis eine Entität mit einer ID $e_2 \geq e_1$ hinzugefügt wird:
+
+```cpp
+void updateMaxEntityId(const EntityId idx) {
+    if (invalidatedMaxEntityId_ != Tombstone) {
+        if (invalidatedMaxEntityId_ <= idx) {
+            invalidatedMaxEntityId_ = Tombstone;
+            maxEntityId_ = idx;
+        }
+        return;
+    }
+
+    maxEntityId_ = maxEntityId_ == Tombstone
+        ? idx : std::max(maxEntityId_, idx);
+}
+```
+
+In diesem Fall wird `maxEntityId_` erst wieder durch eine neu hinzugefügte Entität aktualisiert, wenn deren ID mindestens so groß ist wie die zuvor invalidierte maximale Entitäts-ID. Bis dahin bleibt die Invalidierung bestehen.
