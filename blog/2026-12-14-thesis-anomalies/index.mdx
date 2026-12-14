@@ -1,10 +1,10 @@
 ---
-title: "Messanomalien im Entity Component System"
-description: "Während meiner Masterarbeit hat die Untersuchung der Zählwerte einen Fehler aufgedeckt, der bei den Tests zunächst unentdeckt geblieben war."
+title: "Measurement Anomalies in an Entity Component System"
+description: "While working on my Master's thesis, an analysis of counter values uncovered a bug that had initially gone undetected by the tests."
 date: "2026-12-14"
 slug: "/measurement-anomalies-in-ecs"
-tags: [ecs, database-theory, normal-forms, concurrency, parallelism, game-development, software-engineering, computer-science]
-keywords: [entity-component-system, ecs, data oriented design, database theory, normal forms, concurrency, game development, parallelization, relational model]
+tags: [ecs, master-thesis, sparse-set, debugging, measurement, cpp, concurrency, game-development, software-engineering]
+keywords: [master-thesis, entity-component-system, ecs, sparse set, swap-and-pop, debugging, measurement, data oriented design, game development, c++]
 authors: [thorstensuckow]
 ---
 
@@ -20,47 +20,47 @@ export const figures = {
     frames: 1
 }
 
-In meiner [Masterarbeit](https://doi.org/10.5281/zenodo.24222879) untersuche ich, wie eine statische Partitionierung in ECS-Systemen genutzt werden kann, um eine konfliktarme nebenläufige Ausführung zu unterstützen.
+In my [Master's thesis](https://doi.org/10.5281/zenodo.24222879), I investigate how static partitioning in ECS systems can be used to support low-conflict concurrent execution.
 
-Im Evaluierungsteil der Arbeit werden pro Messlauf $r_{i,V_j^n}$ neben statistischen Kennwerten wie den Ausführungszeiten auch Zählgrößen erfasst. Diese nutze ich, um messlauf- und variantenübergreifend Aussagen über eine übereinstimmende Programmausführung zu treffen.
+In the evaluation part of the thesis, each measurement run records not only statistical metrics such as execution times but also counter values. I use these to make statements about consistent program execution across measurement runs and implementation variants.
 
-Zur Auswertung der Zählwerte, die für jeden der $10\,000$ Frames einzelner Messläufe erfasst werden, habe ich verschiedene Plots erstellt, die den Verlauf dieser Größen darstellen. Hierdurch sollen Veränderungen der Zählwerte im zeitlichen Verlauf untersucht und auch Aussagen über das Skalierungsverhalten getroffen werden.
+To evaluate the counter values, which are recorded for each of the $10\,000$ frames of a measurement run, I created several plots showing how these values evolve. The goal is to examine changes in the counter values over time and to draw conclusions about scaling behavior.
 
 <!--truncate-->
 
-Bei der Überprüfung der Messungen, die ich auch mit der Compiler-Einstellung `HEADLESS=false` durchführen kann, um die einzelnen Implementierungsvarianten zu visualisieren, sind mir in der Darstellung einige Auffälligkeiten aufgefallen, die man wohl am ehesten als „Glitches“ bezeichnen würde. Diese treten an einigen Stellen der Messungen nicht periodisch, aber nachvollziehbar auf (siehe <Figure idx={figures.frames} />[^Youtube]).
+While reviewing the measurements, which I can also run with the build option `HEADLESS=false` to visualize the individual implementation variants, I noticed several irregularities in the rendering that are probably best described as "glitches". They occur at certain points in the measurements, not periodically but reproducibly (see <Figure idx={figures.frames} />[^Youtube]).
 
-[^Youtube]: Visualisierung auf YouTube: [https://www.youtube.com/watch?v=mlFo5QaFHGk](https://www.youtube.com/watch?v=mlFo5QaFHGk)
+[^Youtube]: Visualization on YouTube: [https://www.youtube.com/watch?v=mlFo5QaFHGk](https://www.youtube.com/watch?v=mlFo5QaFHGk)
 
 <Embed
     modeAware={false}
     figref={figures.frames}
     title={
-        "Darstellung der Anomalie in der Visualisierung der Implementierungsvariante V5. Bei Frame N=1323 nimmt die Anzahl der dargestellten Partikelentitäten sprunghaft ab und kehrt einen Frame später wieder auf einen stabilen Wert zurück."
+        "The anomaly in the visualization of implementation variant V5. At frame N = 1323, the number of rendered particle entities drops abruptly and returns to a stable value one frame later."
     }>
     <img src={frames} />
 </Embed>
 
-Eine Auswertung der Plots der Partikelzählwerte in Abbildung <Figure idx={figures.measurement} /> zeigte dann, dass sich diese „Glitches“ auch tatsächlich in den Daten niederschlagen und nicht auf Probleme beim Rendering zurückzuführen sind.
+An analysis of the particle counter plots in Figure <Figure idx={figures.measurement} /> then showed that these "glitches" are actually reflected in the data and are not caused by rendering issues.
 
 <Embed
     modeAware={true}
     figref={figures.measurement}
     title={
-        "Plots der Zählwerte der Partikelpopulation bei der Ausführung der Implementierungsvariante V5. Die Anomalien sind durch vereinzelte Einbrüche erkennbar. Der markierte Einbruch entspricht dem in der anderen Abbildung dargestellten Ereignis."
+        "Plots of the particle population counters during execution of implementation variant V5. The anomalies are visible as isolated drops. The highlighted drop corresponds to the event shown in the other figure."
     }>
     <img src={measurement} />
 </Embed>
 
-Dass die Population nur stellenweise einbricht und dann im nächsten Frame wieder sprunghaft zunimmt, deutete auf ein Problem bei der Query-Implementierung hin, oder zumindest bei der Iteration der Ergebnismengen: ECS-typisch werden die Sparse Sets der Partikeldomäne nach den angeforderten Komponenten abgefragt, um die notwendigen Daten für Bewegung, Kollision und Lebenszeit zu ermitteln.
+The fact that the population drops only occasionally and then jumps back up in the next frame pointed to a problem in the query implementation, or at least in the iteration over result sets: as is typical for an ECS, the sparse sets of the particle domain are queried for the requested components in order to retrieve the data needed for movement, collision, and lifetime.
 
-Auffallend war hierbei, dass die GameObjects (die blau dargestellten Elemente im Rendering) keine Änderung ihrer Population aufweisen. Die Entitätsmenge wird zu Beginn des Programms festgelegt und bleibt über die Laufzeit stabil, während die Partikel nach 60 Frames, entsprechend einer Sekunde bei dem zugrunde liegenden Simulationszeitschritt $\Delta t = \frac{1}{60}$, entfernt werden. Neue Partikel entstehen durch Kollisionen der GameObjects.
+Notably, the GameObjects (the blue elements in the rendering) showed no change in their population. Their entity set is fixed at program start and remains stable throughout execution, whereas particles are removed after 60 frames, corresponding to one second at the underlying simulation time step $\Delta t = \frac{1}{60}$. New particles are spawned by collisions between GameObjects.
 
-Die Partikel weisen also eine „instabile“ Iterationsmenge auf, deren Reihenfolge sich durch häufige Swap-and-Pop-Operationen im Dense-Array des Sparse Sets ändert.
+The particles therefore form an "unstable" iteration set whose composition changes continuously due to frequent insertion and removal of entities.
 
-Um Sparse-Set-Operationen möglichst frühzeitig abzubrechen, speichert jedes Sparse Set $K_i$ die aktuelle maximale Entitäts-ID $max_e(K_i)$. Das Sparse Set mit den wenigsten Einträgen wird zum Lead-Set <BibRef name="Suc26" />. Bei der Prüfung der Entitäts-IDs kann diese Information genutzt werden, um Kandidaten frühzeitig auszuschließen, wenn deren ID größer als das Maximum eines benötigten Sparse Sets $K_j$ ist.
+To terminate sparse set operations as early as possible, each sparse set $K_i$ stores its current maximum entity ID $\max_e(K_i)$. The sparse set with the fewest entries becomes the lead set <BibRef name="Suc26" />. When checking entity IDs, this information can be used to exclude candidates early if their ID is greater than the maximum of a required sparse set $K_j$.
 
-In dem Versionsstand mit der Anomalie wurde die maximale Entitäts-ID allerdings unter bestimmten Bedingungen falsch aktualisiert:
+In the version containing the anomaly, however, the maximum entity ID was updated incorrectly under certain conditions:
 
 ```cpp
 void updateMaxEntityId(const EntityId idx) {
@@ -78,19 +78,21 @@ void updateMaxEntityId(const EntityId idx) {
 }
 ```
 
-Der Fehler tritt auf, wenn nach dem Löschen eines Entitätsterms $e_1$, der die bisherige maximale Entitäts-ID besitzt, ein neuer Entitätsterm $e_2$ hinzugefügt wird, für den $e_1 > e_2$ gilt.
+The bug occurs when, after deleting an entity term $e_1$ that holds the current maximum entity ID, a new entity term $e_2$ with $e_1 > e_2$ is added.
 
-Nach dem Löschen wird die bisherige maximale Entitäts-ID in `invalidatedMaxEntityId_` festgehalten. Solange dieser Wert nicht `Tombstone` entspricht, gilt das aktuelle Maximum als invalidiert.
+On deletion, the previous maximum entity ID is stored in `invalidatedMaxEntityId_`, and `maxEntityId_` is set to `Tombstone`. As long as `invalidatedMaxEntityId_` is not `Tombstone`, the current maximum is considered invalidated.
 
-Da bei der anschließenden Einfügung von $e_2$ die Bedingung
+Since the condition
 
 ```
 invalidatedMaxEntityId_ <= idx
 ```
 
-nicht erfüllt ist, wird der zweite Zweig ausgeführt. Damit kann `maxEntityId_` aktualisiert werden, obwohl das tatsächliche Maximum weiterhin unbekannt ist. Insbesondere kann dadurch ein Wert entstehen, der unterhalb der tatsächlich vorhandenen maximalen Entitäts-ID liegt.
+is not satisfied when $e_2$ is subsequently inserted, the second branch is executed. Because `maxEntityId_` is `Tombstone` at this point, it is set to $e_2$, even though the actual maximum is still unknown. If an entity $e_3$ with $e_2 < e_3 < e_1$ is still present in the sparse set, the stored maximum is now below the actual maximum entity ID, and $e_3$ is incorrectly excluded during the check.
 
-Die Lösung bestand darin, den Wert `maxEntityId_` so lange invalidiert zu lassen, bis eine Entität mit einer ID $e_2 \geq e_1$ hinzugefügt wird:
+The invalidation itself remains in place: as soon as a new particle entity with an ID $\geq e_1$ is added, the first branch applies and the maximum is correct again. Since the particle population remains stable and freed entity IDs are reused when new particles are spawned, an ID $\geq e_1$ is usually assigned again in the very next frame, which is why the population drops for only a single frame.
+
+The fix was to keep `maxEntityId_` invalidated until an entity with an ID $e_2 \geq e_1$ is added:
 
 ```cpp
 void updateMaxEntityId(const EntityId idx) {
@@ -107,4 +109,4 @@ void updateMaxEntityId(const EntityId idx) {
 }
 ```
 
-In diesem Fall wird `maxEntityId_` erst wieder durch eine neu hinzugefügte Entität aktualisiert, wenn deren ID mindestens so groß ist wie die zuvor invalidierte maximale Entitäts-ID. Bis dahin bleibt die Invalidierung bestehen.
+With this change, `maxEntityId_` is only updated again by a newly added entity whose ID is at least as large as the previously invalidated maximum entity ID. Until then, the invalidation remains in effect.
